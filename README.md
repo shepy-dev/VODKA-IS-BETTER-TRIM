@@ -1,17 +1,27 @@
-# VODKA
+# VODKA IS BETTER — VRAM Trim Fork by shepy-dev
 
-**[🌐 vodka.build](https://vodka.build/)** · **[💬 Join VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)** · **[☕ Support on Ko-fi](https://ko-fi.com/skuza)**
+**This is an unofficial fork of [VODKA v0.9.2](https://vodka.build/) by skuza.** The fork enables VRAM Trim automatically when the GPU's effective DXGI memory budget is known and at most 10 GiB. Eligibility follows the budget Windows reports, which can differ from the card's physical VRAM.
+
+**[Download the fork from GitHub Releases](https://github.com/shepy-dev/VODKA-IS-BETTER-TRIM/releases)**
 
 > [!CAUTION]
-> **Official downloads only — the ONLY official VODKA website is [vodka.build](https://vodka.build/).** Any other site claiming to be VODKA is fake. Impersonators have distributed malware alongside the launcher.
+> For **VODKA IS BETTER**, get `VODKA-Setup.exe` and `VODKA-Setup.exe.sha256` from the [same fork release](https://github.com/shepy-dev/VODKA-IS-BETTER-TRIM/releases). Verify the SHA-256 checksum before running the installer. If it differs, stop. The NSIS installer defaults to `%LOCALAPPDATA%\VODKA IS BETTER` and requires no administrator rights.
 >
-> Download VODKA only from **[vodka.build](https://vodka.build/)**, **[GitHub Releases](https://github.com/skuza-oss/vodka/releases)**, or the official mirror **[git.gtahub.st/skuza/vodka](https://git.gtahub.st/skuza/vodka)**. Always verify your download against `SHA256SUMS.txt` from the same release before running it.
+> For **upstream VODKA**, use [vodka.build](https://vodka.build/), [upstream GitHub Releases](https://github.com/skuza-oss/vodka/releases), or the [upstream mirror](https://git.gtahub.st/skuza/vodka). Verify upstream downloads against their own `SHA256SUMS.txt`. Impersonators have distributed malware alongside the launcher.
 
 VODKA (by **skuza**) is a high-performance standalone Windows x64 fork of `larp`, an Xbox Series compatibility layer. It runs the title from a copy you supply and focuses on pushing rendered frame rates, VRAM stability, and effortless PC setup.
 
-**This repository and its release ZIP contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries.** Supply your own copy of the Xbox Series title. The project is independent of the game's developer and publisher. The layer uses replacement HLSL written by hand or adapted from the layer's own shader translation output. See `shaders/replace/README.md` in the source tree.
+**This repository and the fork installer contain no original game files, game code, game assets, saves, or caches.** The installer bundles runtime libraries including Direct3D 12, SDL3, NVIDIA DLSS and Streamline. The upstream release ZIP excludes proprietary SDK binaries. Supply your own copy of the Xbox Series title. The project is independent of the game's developer and publisher. The layer uses replacement HLSL written by hand or adapted from the layer's own shader translation output. See `shaders/replace/README.md` in the source tree.
+
+## Fork changes (VRAM Trim & diagnostics)
+
+- **VRAM Trim** is on by default for effective DXGI budgets up to and including 10 GiB. Preventive texture compaction uses a 20% fragmentation threshold. Fully empty GPU buffer heaps become eligible for release after 4 seconds idle when less than 512 MiB remains below the target, or 2 seconds when less than 256 MiB remains. Set `VODKA_VRAM_TRIM_8GB=0` before launching to disable Trim.
+- **Memory diagnostics** are off by default. Set `LARP_MEM_LOG=1` before starting the launcher to log DXGI usage, unaccounted and shared memory, DLSS statistics when available, descriptor heaps, command allocators and pipeline counts in `launcher.log`.
+- **Release Build ID** `6871b284687c-20261225211953`
 
 ## Community & support
+
+These links belong to skuza's upstream VODKA project.
 
 - Official website: [vodka.build](https://vodka.build/)
 - Chat, help and news: [VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)
@@ -29,11 +39,32 @@ VODKA (by **skuza**) is a high-performance standalone Windows x64 fork of `larp`
 
 ## Quick start
 
+### Install VODKA IS BETTER on Windows
+
+1. Download `VODKA-Setup.exe` and `VODKA-Setup.exe.sha256` from the [same fork release](https://github.com/shepy-dev/VODKA-IS-BETTER-TRIM/releases). Save both files in one folder.
+2. Open PowerShell in that folder and run the check below. Continue only if it prints **Checksum OK**.
+
+   ```powershell
+   $expected = ((Get-Content -LiteralPath .\VODKA-Setup.exe.sha256 -Raw -ErrorAction Stop) -split '\s+')[0]
+   $actual = (Get-FileHash -LiteralPath .\VODKA-Setup.exe -Algorithm SHA256 -ErrorAction Stop).Hash
+   if ($expected -notmatch '^[0-9a-f]{64}$' -or $actual -ne $expected) { throw 'Checksum mismatch' }
+   'Checksum OK'
+   ```
+
+3. Run `VODKA-Setup.exe`. The NSIS installer requires no administrator rights and runs for your Windows account only. Keep the default folder `%LOCALAPPDATA%\VODKA IS BETTER` or choose a separate writable folder.
+4. Launch **VODKA IS BETTER** from the finish screen, desktop or Start menu. Select your own game files, complete the first-run checks and click **Play**. No CMD script is required.
+
+### Upstream VODKA installation options
+
+The following installer and portable ZIP instructions apply to [upstream releases](https://github.com/skuza-oss/vodka/releases). The fork installer already includes the portable settings marker.
+
 For a per-user Windows installation, download `VODKA-Setup.exe` and `SHA256SUMS.txt` from the same release. Compare the installer hash using `Get-FileHash -Algorithm SHA256 .\VODKA-Setup.exe` before running it. Choose a dedicated VODKA folder.
 
 For a portable installation, download `vodka-win64.zip` and `SHA256SUMS.txt` from the same release. Compare the listed hash with the output of `Get-FileHash -Algorithm SHA256 .\vodka-win64.zip`, then extract the ZIP to a writable folder outside your game directory.
 
 To keep launcher settings beside the executable, create an empty file named `vodka-portable.txt` next to `vodka-launcher.exe` before first launch. Existing saves and settings stay where they are.
+
+### Launcher and input settings
 
 New installations follow the Windows display language. Choose **Settings → Launcher → Language** to switch languages or return to **System Default**. This setting only changes the launcher. The game has its own text and subtitle setting.
 
@@ -396,6 +427,7 @@ The script builds `vodka.exe` with `-C target-cpu=x86-64-v3` and bundles it with
 
 VODKA is licensed under **GPL-3.0-or-later**. Third-party source retains its upstream notices. Publish each binary release alongside equivalent access to the complete corresponding source for that exact build at no additional charge, including its build scripts, shader sources, and launcher sources when applicable. See [LICENSE](LICENSE) and [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6).
 
+- **[VODKA IS BETTER](https://github.com/shepy-dev/VODKA-IS-BETTER-TRIM)** is maintained by [shepy-dev](https://github.com/shepy-dev) as an unofficial fork of skuza’s VODKA v0.9.2 with automatic VRAM Trim, extended memory diagnostics and a Windows installer.
 - **VIctory**, by Marvisak and contributors, provides the original Xbox Series compatibility layer. [VIctory](https://github.com/Marvisak/VIctory).
 - **XCL**, by ivall and contributors, served as a reference for title behavior. The resulting fixes were written in VIctory's code. [XCL](https://github.com/ivall/xcl).
 - **[@frizzynero](https://github.com/nerofrizzy)** (GitHub nerofrizzy) contributed the ideas and implementation behind the shader cache write fallback and opt-in sun-shadow tile packing adapted from [Whiskey v0.1.1](https://github.com/nerofrizzy/Whiskey/releases/tag/v0.1.1).
