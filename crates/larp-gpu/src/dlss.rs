@@ -601,6 +601,7 @@ pub(crate) struct Layout {
     get_i32: usize,
     get_f32: usize,
     get_pointer: usize,
+    get_u64: usize,
     name: &'static str,
 }
 
@@ -615,6 +616,7 @@ const LAYOUTS: [Layout; 2] = [
         get_i32: 11,
         get_f32: 14,
         get_pointer: 8,
+        get_u64: 15,
         name: "overloads in reverse order",
     },
     Layout {
@@ -627,6 +629,7 @@ const LAYOUTS: [Layout; 2] = [
         get_i32: 12,
         get_f32: 9,
         get_pointer: 15,
+        get_u64: 8,
         name: "overloads in declared order",
     },
 ];
@@ -1534,6 +1537,33 @@ fn optimal_sizes(ngx: &Ngx, request: FeatureRequest) -> Option<RenderSizes> {
     sizes
 }
 
+/// NGX_DLSS_GET_STATS uses a separate capability map under the NGX lock.
+/// This SDK-wide value is not necessarily the cost of the last feature.
+fn dlss_allocated_bytes(ngx: &Ngx) -> Option<u64> {
+    let mut params = std::ptr::null_mut();
+    // SAFETY: a writable slot for the SDK capability map.
+    if !succeeded(unsafe { (ngx.capability)(&mut params) }) || params.is_null() {
+        return None;
+    }
+    let map = Map { params, layout: ngx.layout };
+    let bytes = (|| {
+        let ptr = map.get(map.layout.get_pointer, c"DLSSGetStatsCallback")?;
+        if ptr == 0 {
+            return None;
+        }
+        // SAFETY: NGX supplies PFN_NVSDK_NGX_DLSS_GetStatsCallback for this key.
+        let stats: unsafe extern "C" fn(*mut Params) -> u32 = unsafe { std::mem::transmute(ptr as usize) };
+        // SAFETY: the map belongs to the same SDK and is live for this call.
+        if !succeeded(unsafe { stats(params) }) {
+            return None;
+        }
+        map.get(map.layout.get_u64, c"SizeInBytes")
+    })();
+    // SAFETY: the map is ours even if the optional callback was missing.
+    unsafe { (ngx.destroy)(params) };
+    bytes
+}
+
 /// Keep SR capacity independent of NGX's recommended evaluation rectangle.
 fn make_feature(
     ngx: &Ngx,
@@ -1601,23 +1631,24 @@ fn make_feature(
     let mut handle = std::ptr::null_mut();
     // (What the feature takes of the card is in no pool of the account:
     // the system's figures around its making say it.)
-    let memory = |when| {
+    let memory = |when, sr, rr| {
         if let Some(host) = crate::host::host() {
             host.log_video_memory(when);
+            crate::hostmem::stage(host, if packed.is_some() { rr } else { sr });
         }
     };
     memory(if packed.is_some() {
         "right before the DLSS Ray Reconstruction feature is made"
     } else {
         "right before the DLSS feature is made"
-    });
+    }, "dlss_before", "rr_before");
     // SAFETY: an open host list, a map of the core's and its out pointer.
     let result = unsafe { (ngx.create)(list, feature_id, params, &mut handle) };
     memory(if packed.is_some() {
         "right after the DLSS Ray Reconstruction feature is made"
     } else {
         "right after the DLSS feature is made"
-    });
+    }, "dlss_after", "rr_after");
     if !succeeded(result) || handle.is_null() {
         // SAFETY: a map from `allocate`.
         unsafe { (ngx.destroy)(params) };
@@ -1632,6 +1663,9 @@ fn make_feature(
         // Count successful SR creation (including standby) from the start
         // of the request, so a slow NGX call cannot hide a quick fallback.
         SR_BACKOFF.lock().unwrap_or_else(|e| e.into_inner()).created(started);
+    }
+    if packed.is_none() && crate::hostmem::mem_log_enabled() {
+        tracing::info!(phase = "dlss_after", dlss_allocated_bytes = ?dlss_allocated_bytes(ngx), "NGX DLSS memory");
     }
     tracing::info!(
         render = format_args!("{}x{}", render[0], render[1]),
@@ -3072,6 +3106,20 @@ fn dispatch_recorded(ctx: &Context, desc: *const u8, title_list: This, epoch: u6
             list.hold(Box::new(feature));
             evaluated_reset = result.map_err(|result| once_failed("evaluating", result)).ok();
             if evaluated_reset.is_some() {
+                // Some allocations are deferred until the first successful SR evaluation.
+                if crate::hostmem::mem_log_enabled() {
+                    static FIRST_SR: std::sync::Once = std::sync::Once::new();
+                    FIRST_SR.call_once(|| {
+                        if let Some(host) = crate::host::host() {
+                            crate::hostmem::stage(host, "dlss_first_eval");
+                        }
+                        let _held = lock();
+                        tracing::info!(
+                            phase = "dlss_first_eval", dlss_allocated_bytes = ?dlss_allocated_bytes(ngx),
+                            "NGX DLSS memory"
+                        );
+                    });
+                }
                 use crate::rrraw::state::{Outcome, boot_shown};
                 covered(ctx, list);
                 boot_shown(list, upscale, if crate::rr::menu() { Outcome::Menu } else { Outcome::Unfiltered });

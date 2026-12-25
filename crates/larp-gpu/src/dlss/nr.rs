@@ -1129,7 +1129,7 @@ impl Pass {
                     NumDescriptors: VIEWS_PER_FRAME * VIEW_RING,
                     Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                     NodeMask: 0,
-                })
+                }).inspect(|heap| crate::hostmem::descriptor_heap(device, heap))
                 .map_err(|e| format!("its descriptor heap was not made ({e})"))?;
             Ok(Pass {
                 device: device.clone(),
@@ -1614,7 +1614,8 @@ impl State {
                     (|| -> windows::core::Result<OwnList> {
                         let allocator: ID3D12CommandAllocator = host
                             .device
-                            .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
+                            .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
+                      .inspect(crate::hostmem::command_allocator)?;
                         let list: ID3D12GraphicsCommandList = host.device.CreateCommandList(
                             0,
                             D3D12_COMMAND_LIST_TYPE_DIRECT,

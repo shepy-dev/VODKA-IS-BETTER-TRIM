@@ -177,7 +177,7 @@ impl Pass {
                 NumDescriptors: VIEWS,
                 Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                 NodeMask: 0,
-            })?;
+            }).inspect(|heap| crate::hostmem::descriptor_heap(device, heap))?;
             Ok(Pass {
                 cpu: views.GetCPUDescriptorHandleForHeapStart().ptr,
                 gpu: views.GetGPUDescriptorHandleForHeapStart().ptr,

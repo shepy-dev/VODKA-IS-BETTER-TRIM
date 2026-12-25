@@ -673,7 +673,7 @@ pub(crate) fn probe_view_limit() {
                         NumDescriptors: count,
                         Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                         NodeMask: 0,
-                    })
+                    }).inspect(|heap| crate::hostmem::descriptor_heap(&host.device, heap))
             };
             made.is_ok()
         };
@@ -798,7 +798,7 @@ impl HostHeap {
                         NumDescriptors: count,
                         Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                         NodeMask: 0,
-                    })
+                    }).inspect(|heap| crate::hostmem::descriptor_heap(&host.device, heap))
             };
             if !sampler {
                 host.log_video_memory("right after that view heap is made");
@@ -877,7 +877,7 @@ impl HostHeap {
                     NumDescriptors: size,
                     Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
                     NodeMask: 0,
-                })
+                }).inspect(|heap| crate::hostmem::descriptor_heap(&host.device, heap))
             }
         })
         .inspect_err(|e| tracing::warn!(error = %e, size, "host view heap: CPU shadow unavailable"))
@@ -1025,7 +1025,7 @@ impl HostHeap {
                     Type: kind,
                     NumDescriptors: block_size,
                     ..Default::default()
-                })?;
+                }).inspect(|heap| crate::hostmem::descriptor_heap(&host.device, heap))?;
             let start = block.GetCPUDescriptorHandleForHeapStart();
             let at = |i: u32| D3D12_CPU_DESCRIPTOR_HANDLE {
                 ptr: start.ptr + (i * self.step) as usize,
@@ -5347,7 +5347,7 @@ fn srv_scratch(device: &ID3D12Device) -> Option<ViewShadow> {
             NumDescriptors: BATCH_SRVS,
             Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
             NodeMask: 0,
-        })).ok().flatten()
+        }).inspect(|heap| crate::hostmem::descriptor_heap(device, heap))).ok().flatten()
     }
 }
 
@@ -5501,7 +5501,7 @@ pub(crate) fn preview(hosted: &crate::texevents::Hosted, words: &[u32; 10]) {
                     NumDescriptors: 1,
                     Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
                     NodeMask: 0,
-                }).ok()
+                }).inspect(|heap| crate::hostmem::descriptor_heap(&host.device, heap)).ok()
             }
         });
         let Some(heap) = heap else { return };

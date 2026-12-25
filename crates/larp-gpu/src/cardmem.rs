@@ -150,7 +150,23 @@ fn configured_fg_headroom() -> u64 {
     fg_headroom(crate::dlssfg::generated_each().max(crate::xefg::reserved_generated_each()))
 }
 
+fn trim_enabled(setting: Option<&str>) -> bool {
+    setting.map(str::trim) != Some("0")
+}
+
 impl Figures {
+    /// Default on for small effective budgets. Keep this independent of
+    /// the latched policy for alias sharing or heap sizes.
+    pub(crate) fn adaptive_trim(&self) -> bool {
+        static ENABLED: OnceLock<bool> = OnceLock::new();
+        let enabled = *ENABLED.get_or_init(|| trim_enabled(std::env::var("VODKA_VRAM_TRIM_8GB").ok().as_deref()));
+        self.trim_eligible(enabled)
+    }
+
+    fn trim_eligible(&self, enabled: bool) -> bool {
+        enabled && (1..=SHARE_UNDER).contains(&self.budget)
+    }
+
     /// Target after the ordinary budget margin, before reserving FG burst room.
     pub(crate) fn base_target(&self) -> u64 {
         target_for(self.budget, 0)
@@ -1122,6 +1138,18 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adaptive_trim_defaults_on_only_for_known_small_budgets() {
+        for (budget, expected) in [(0, false), (7 << 30, true), (10 << 30, true), ((10 << 30) + 1, false)] {
+            let f = Figures { budget, system: budget, used: 0 };
+            for setting in [None, Some("1"), Some("")] {
+                assert_eq!(f.trim_eligible(trim_enabled(setting)), expected);
+            }
+            assert!(!f.trim_eligible(trim_enabled(Some("0"))));
+            assert!(!f.trim_eligible(trim_enabled(Some(" 0 "))));
+        }
+    }
 
     #[test]
     fn pool_free_space_preserves_all_five_indices_and_saturates() {

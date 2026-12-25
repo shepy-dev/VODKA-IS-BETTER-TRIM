@@ -57,7 +57,7 @@ fn exercise(
         unsafe {
             let direct = D3D12_COMMAND_LIST_TYPE_DIRECT;
             let allocator: ID3D12CommandAllocator =
-                device.CreateCommandAllocator(direct).context("CreateCommandAllocator")?;
+                device.CreateCommandAllocator(direct).inspect(crate::hostmem::command_allocator).context("CreateCommandAllocator")?;
             let list = device.CreateCommandList(0, direct, &allocator, None).context("CreateCommandList")?;
             Scratch { list, allocator, device }
         }

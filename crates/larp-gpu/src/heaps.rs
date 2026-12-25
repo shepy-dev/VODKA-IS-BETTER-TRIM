@@ -66,6 +66,8 @@ const MOST: u64 = 32 << 20;
 const STEP: u64 = 64 << 10;
 /// Let buffers made every frame keep reusing the spare under pressure.
 const SPARE_IDLE_MS: u64 = 5_000;
+const NEAR_TARGET_IDLE_MS: u64 = 4_000;
+const LOW_HEADROOM_IDLE_MS: u64 = 2_000;
 /// VGLALALA's vodka-rdna 9cd83d07: one sweep interval past the budget.
 const OVER_BUDGET_IDLE_MS: u64 = 1_000;
 
@@ -339,6 +341,14 @@ fn free_mb<H>(heaps: &[Option<Heap<H>>]) -> u64 {
 /// kind from the summary instead of waiting for allocations on the frame thread.
 pub(crate) fn card_free_mb() -> [Option<u64>; 3] {
     CARD_KINDS.map(|kind| POOLS[kind as usize].try_lock().ok().map(|p| free_mb(&p.heaps)))
+}
+
+/// Reserved/free MiB for upload, readback and shared buffer heaps, without waiting.
+pub(crate) fn pc_heaps_mb() -> [Option<[u64; 2]>; 3] {
+    PC_KINDS.map(|kind| POOLS[kind as usize].try_lock().ok().map(|p| {
+        let size = p.heaps.iter().flatten().map(|h| h.size).sum::<u64>();
+        [size >> 20, free_mb(&p.heaps)]
+    }))
 }
 
 // Adapted from iPixzl/larp's upload burst handling. Keep VODKA's
@@ -918,13 +928,19 @@ fn release(kind: Kind, released: Option<Heap>) {
     }
 }
 
-fn card_spare_idle_ms(f: crate::cardmem::Figures, tight: bool) -> Option<u64> {
+fn card_spare_idle_ms(f: crate::cardmem::Figures, tight: bool, adaptive: bool) -> Option<u64> {
     if f.over_budget() {
         Some(OVER_BUDGET_IDLE_MS)
-    } else if tight && f.budget != 0 && f.used >= f.target() {
-        Some(SPARE_IDLE_MS)
-    } else {
+    } else if f.budget == 0 || !(adaptive || tight) {
         None
+    } else {
+        let room = f.target().saturating_sub(f.used);
+        match room {
+            _ if adaptive && room < 256 << 20 => Some(LOW_HEADROOM_IDLE_MS),
+            _ if adaptive && room < 512 << 20 => Some(NEAR_TARGET_IDLE_MS),
+            0 if tight => Some(SPARE_IDLE_MS),
+            _ => None,
+        }
     }
 }
 
@@ -939,7 +955,7 @@ fn trim_idle_spare(growth: Growth, empty: bool, empty_since: Option<u64>, now: u
 /// either gets the heap and clears its age or searches for another one.
 pub(crate) fn trim_idle_card_spare() {
     let Some(f) = crate::cardmem::figures() else { return };
-    let Some(idle_ms) = card_spare_idle_ms(f, crate::cardmem::tight_budget()) else { return };
+    let Some(idle_ms) = card_spare_idle_ms(f, crate::cardmem::tight_budget(), f.adaptive_trim()) else { return };
     let now = crate::host::now_ms();
     // Start the worker outside the pool lock. Only a nonblocking offer
     // happens under it, so a refused spare never disappears from the pool.
@@ -1198,17 +1214,32 @@ mod tests {
     }
 
     #[test]
+    fn adaptive_spares_use_strict_headroom_boundaries_and_keep_emergency_priority() {
+        use crate::cardmem::Figures;
+        let f = Figures { budget: 7 << 30, system: 7 << 30, used: 0 };
+        let timeout = |used| card_spare_idle_ms(Figures { used, ..f }, true, true);
+        let target = f.target();
+        assert_eq!(timeout(target - (512 << 20)), None);
+        assert_eq!(timeout(target - (512 << 20) + 1), Some(4_000));
+        assert_eq!(timeout(target - (256 << 20)), Some(4_000));
+        assert_eq!(timeout(target - (256 << 20) + 1), Some(2_000));
+        assert_eq!(timeout(target), Some(2_000));
+        assert_eq!(timeout(f.budget), Some(2_000));
+        assert_eq!(timeout(f.budget + 1), Some(1_000));
+    }
+
+    #[test]
     fn only_over_budget_cards_use_the_short_spare_timeout() {
         use crate::cardmem::Figures;
         for (budget, tight) in [(7_u64 << 30, true), (16 << 30, false)] {
             let f = Figures { budget, system: budget, used: 0 };
             let normal = tight.then_some(SPARE_IDLE_MS);
-            assert_eq!(card_spare_idle_ms(Figures { used: f.target() - 1, ..f }, tight), None);
-            assert_eq!(card_spare_idle_ms(Figures { used: f.target(), ..f }, tight), normal);
-            assert_eq!(card_spare_idle_ms(Figures { used: budget, ..f }, tight), normal);
-            assert_eq!(card_spare_idle_ms(Figures { used: budget + 1, ..f }, tight), Some(OVER_BUDGET_IDLE_MS));
+            assert_eq!(card_spare_idle_ms(Figures { used: f.target() - 1, ..f }, tight, false), None);
+            assert_eq!(card_spare_idle_ms(Figures { used: f.target(), ..f }, tight, false), normal);
+            assert_eq!(card_spare_idle_ms(Figures { used: budget, ..f }, tight, false), normal);
+            assert_eq!(card_spare_idle_ms(Figures { used: budget + 1, ..f }, tight, false), Some(OVER_BUDGET_IDLE_MS));
         }
-        assert_eq!(card_spare_idle_ms(Figures { budget: 0, system: 0, used: 1 }, true), None);
+        assert_eq!(card_spare_idle_ms(Figures { budget: 0, system: 0, used: 1 }, true, false), None);
     }
 
     #[test]
@@ -1277,7 +1308,7 @@ mod tests {
         for kind in ALL_KINDS {
             assert_eq!(CARD_KINDS.contains(&kind), kind.on_card());
         }
-        for idle in [SPARE_IDLE_MS, OVER_BUDGET_IDLE_MS] {
+        for idle in [SPARE_IDLE_MS, NEAR_TARGET_IDLE_MS, LOW_HEADROOM_IDLE_MS, OVER_BUDGET_IDLE_MS] {
             let cold = 1_000 + idle;
             let trim = |growth, empty, since, now| trim_idle_spare(growth, empty, since, now, idle);
             assert!(!trim(Growth::Ready, true, None, 20_000));

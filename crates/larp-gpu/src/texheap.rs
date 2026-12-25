@@ -305,15 +305,14 @@ pub(crate) fn relocate(host: &crate::host::Host, old: &ID3D12Resource) -> Option
 
 /// Whether the pools' heaps hold enough free space for their textures to be
 /// moved together ([`sparse`], `crate::mips` `compact`): `heaps` bytes of
-/// heaps, `taken` of them in pieces. Past [`COMPACT_SLACK_BLOCKS`] heaps'
-/// worth and a quarter of the heaps, the free space is stranded in heaps
-/// that hold a few textures each. With the card past its target
-/// (`card_over`), the quarter is not waited for: the streaming pressure
+/// heaps, `taken` of them in pieces. Preventive moves need at least three
+/// blocks free and 25% slack (20% with adaptive trimming on small budgets).
+/// Past the target (`card_over`), the fraction is ignored: streaming pressure
 /// thins textures then. Only past the budget do we accept two blocks
 /// of slack, leaving one spare after reclaiming a whole block.
 /// (LarpCity PR #5691: heap compaction.)
-pub(crate) fn compaction_wanted(heaps: u64, taken: u64, block: u64, card_over: bool) -> bool {
-    compaction_wanted_with(heaps, taken, block, card_over, || {
+pub(crate) fn compaction_wanted(heaps: u64, taken: u64, block: u64, card_over: bool, adaptive: bool) -> bool {
+    compaction_wanted_with(heaps, taken, block, card_over, adaptive, || {
         crate::cardmem::figures().is_some_and(|f| f.over_budget())
     })
 }
@@ -323,6 +322,7 @@ fn compaction_wanted_with(
     taken: u64,
     block: u64,
     card_over: bool,
+    adaptive: bool,
     over_budget: impl FnOnce() -> bool,
 ) -> bool {
     let free = heaps.saturating_sub(taken);
@@ -330,7 +330,9 @@ fn compaction_wanted_with(
         return false;
     }
     if free >= block * COMPACT_SLACK_BLOCKS {
-        return card_over || free * 4 >= heaps;
+        // Keep three blocks of slack even when compacting earlier.
+        let divisor = if adaptive { 5 } else { 4 };
+        return card_over || free >= heaps.div_ceil(divisor);
     }
     // The caller reports crossing the target. Only query the budget in
     // the narrow range where the answer changes the decision.
@@ -425,15 +427,15 @@ mod tests {
     fn compaction_waits_for_stranded_space() {
         const B: u64 = 32 << 20;
         // Full heaps, or one heap's worth free: nothing to gain.
-        assert!(!super::compaction_wanted(20 * B, 20 * B, B, false));
-        assert!(!super::compaction_wanted(20 * B, 19 * B, B, false));
+        assert!(!super::compaction_wanted(20 * B, 20 * B, B, false, false));
+        assert!(!super::compaction_wanted(20 * B, 19 * B, B, false, false));
         // A drive on a 6 GB card: 37 heaps holding 16 heaps' worth.
-        assert!(super::compaction_wanted(37 * B, 16 * B, B, false));
+        assert!(super::compaction_wanted(37 * B, 16 * B, B, false, false));
         // Three heaps free of forty: under a quarter.
-        assert!(!super::compaction_wanted(40 * B, 37 * B, B, false));
+        assert!(!super::compaction_wanted(40 * B, 37 * B, B, false, false));
         // No heaps, or an allocator not made.
-        assert!(!super::compaction_wanted(0, 0, B, false));
-        assert!(!super::compaction_wanted(10 * B, 0, 0, false));
+        assert!(!super::compaction_wanted(0, 0, B, false, false));
+        assert!(!super::compaction_wanted(10 * B, 0, 0, false, false));
     }
 
     // LarpCity PR #5691: heap compaction.
@@ -442,22 +444,34 @@ mod tests {
         const B: u64 = 32 << 20;
         // 31 heaps with 182 MB free: under a quarter, taken only when the card is over.
         let (heaps, taken) = (31 * B, 31 * B - (182 << 20));
-        assert!(!super::compaction_wanted(heaps, taken, B, false));
-        assert!(super::compaction_wanted(heaps, taken, B, true));
-        assert!(!super::compaction_wanted(10 * B, 0, 0, true));
+        assert!(!super::compaction_wanted(heaps, taken, B, false, false));
+        assert!(super::compaction_wanted(heaps, taken, B, true, false));
+        assert!(!super::compaction_wanted(10 * B, 0, 0, true, false));
+    }
+
+    #[test]
+    fn adaptive_compaction_accepts_one_fifth_but_still_needs_three_blocks() {
+        const B: u64 = 32 << 20;
+        let wanted = |heaps, free| compaction_wanted(heaps, heaps - free, B, false, true);
+        assert!(!wanted(40 * B, 8 * B - 1));
+        assert!(wanted(40 * B, 8 * B));
+        assert!(!wanted(10 * B, 3 * B - 1));
+        assert!(wanted(10 * B, 3 * B));
+        assert!(!compaction_wanted(1576 << 20, 1222 << 20, B, false, false));
+        assert!(compaction_wanted(1576 << 20, 1222 << 20, B, false, true));
     }
 
     #[test]
     fn two_blocks_of_slack_trigger_compaction_only_past_budget() {
         const B: u64 = BLOCK_COMPACT;
-        let wanted = |free, over_budget| compaction_wanted_with(40 * B, 40 * B - free, B, true, || over_budget);
+        let wanted = |free, over_budget| compaction_wanted_with(40 * B, 40 * B - free, B, true, false, || over_budget);
         assert!(!wanted(2 * B - 1, true));
         assert!(wanted(2 * B, true));
         assert!(!wanted(2 * B, false));
         assert!(!wanted(3 * B - 1, false));
         assert!(wanted(3 * B, false));
-        assert!(!compaction_wanted_with(8 * B, 6 * B, B, false, || unreachable!()));
-        assert!(compaction_wanted_with(12 * B, 9 * B, B, false, || unreachable!()));
+        assert!(!compaction_wanted_with(8 * B, 6 * B, B, false, false, || unreachable!()));
+        assert!(compaction_wanted_with(12 * B, 9 * B, B, false, false, || unreachable!()));
     }
 
     unsafe extern "C" {
@@ -575,9 +589,9 @@ mod tests {
         };
         let block = select_block_size(None, Some(launch));
         assert_eq!(block, BLOCK);
-        assert!(compaction_wanted(1408 << 20, 1033 << 20, block, true));
-        assert!(!compaction_wanted_with(1408 << 20, 1033 << 20, BLOCK_STREAMING, true, || false));
-        assert!(compaction_wanted_with(1408 << 20, 1033 << 20, BLOCK_STREAMING, true, || true));
+        assert!(compaction_wanted(1408 << 20, 1033 << 20, block, true, false));
+        assert!(!compaction_wanted_with(1408 << 20, 1033 << 20, BLOCK_STREAMING, true, false, || false));
+        assert!(compaction_wanted_with(1408 << 20, 1033 << 20, BLOCK_STREAMING, true, false, || true));
     }
 
     #[test]

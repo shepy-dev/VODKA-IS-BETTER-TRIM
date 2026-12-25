@@ -504,9 +504,123 @@ const EVERY: Duration = Duration::from_secs(30);
 /// How often the line is written when `LARP_MEM_LOG=1` is set in release builds.
 const EVERY_MEM_LOG: Duration = Duration::from_secs(10);
 
-fn mem_log_enabled() -> bool {
+pub(crate) fn mem_log_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var("LARP_MEM_LOG").as_deref() == Ok("1"))
+}
+
+// Separate from Account: descriptor stride is an estimate, not a DXGI charge.
+// Only observe objects created by the layer, never retain an extra COM reference.
+static DESCRIPTORS: Objects = Objects::new();
+static ALLOCATORS: Objects = Objects::new();
+
+struct Objects {
+    created: AtomicU64,
+    released: AtomicU64,
+    untracked: AtomicU64,
+    live_bytes: AtomicU64,
+    visible_bytes: AtomicU64,
+}
+
+struct Watch {
+    counts: &'static Objects,
+    bytes: u64,
+    visible: bool,
+}
+
+impl Objects {
+    const fn new() -> Self {
+        Self {
+            created: AtomicU64::new(0), released: AtomicU64::new(0), untracked: AtomicU64::new(0),
+            live_bytes: AtomicU64::new(0), visible_bytes: AtomicU64::new(0),
+        }
+    }
+
+    fn watch(&'static self, object: &ID3D12Object, bytes: u64, visible: bool) {
+        use windows::Win32::Graphics::Direct3D::ID3DDestructionNotifier;
+        use Ordering::Relaxed;
+        self.created.fetch_add(1, Relaxed);
+        let result = object.cast::<ID3DDestructionNotifier>().and_then(|notifier| {
+            let ctx = Box::into_raw(Box::new(Watch { counts: self, bytes, visible }));
+            // SAFETY: the caller owns the new object until registration completes.
+            // A successful registration transfers the box to its one destruction callback.
+            unsafe { notifier.RegisterDestructionCallback(Some(destroyed), ctx.cast()) }
+                .inspect_err(|_| {
+                    // SAFETY: no callback was installed on failure.
+                    unsafe { drop(Box::from_raw(ctx)) };
+                })
+        });
+        if result.is_err() {
+            self.untracked.fetch_add(1, Relaxed);
+            return;
+        }
+        self.live_bytes.fetch_add(bytes, Relaxed);
+        if visible {
+            self.visible_bytes.fetch_add(bytes, Relaxed);
+        }
+    }
+}
+
+unsafe extern "system" fn destroyed(context: *mut c_void) {
+    // SAFETY: exactly one callback per registered Watch, no access to the dying object.
+    let watch = unsafe { Box::from_raw(context.cast::<Watch>()) };
+    watch.counts.released.fetch_add(1, Ordering::Relaxed);
+    watch.counts.live_bytes.fetch_sub(watch.bytes, Ordering::Relaxed);
+    if watch.visible {
+        watch.counts.visible_bytes.fetch_sub(watch.bytes, Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn command_allocator(allocator: &ID3D12CommandAllocator) {
+    if mem_log_enabled() {
+        ALLOCATORS.watch(allocator, 0, false);
+    }
+}
+
+pub(crate) fn descriptor_heap(device: &ID3D12Device, heap: &ID3D12DescriptorHeap) {
+    if mem_log_enabled() {
+        // SAFETY: the new heap and its creating device are live.
+        let desc = unsafe { heap.GetDesc() };
+        let stride = unsafe { device.GetDescriptorHandleIncrementSize(desc.Type) };
+        let bytes = u64::from(desc.NumDescriptors) * u64::from(stride);
+        DESCRIPTORS.watch(heap, bytes, desc.Flags.contains(D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE));
+    }
+}
+
+fn gap_mb(usage: u64, accounted: u64) -> i64 {
+    (usage as i64 - accounted as i64) / (1 << 20)
+}
+
+pub(crate) fn stage(host: &crate::host::Host, phase: &'static str) {
+    if mem_log_enabled() {
+        report(phase, host.video_memory_groups(), &now());
+    }
+}
+
+fn report(phase: &'static str, groups: Option<[[u64; 4]; 2]>, a: &Account) {
+    use Ordering::Relaxed;
+    let [made, loaded, ..] = crate::pipeline::host_counts();
+    let pc = a.total(Place::Pc);
+    tracing::info!(
+        phase,
+        current_mb = groups.map(|g| g[0][1] >> 20),
+        unaccounted_mb = groups.map(|g| gap_mb(g[0][1], a.total(Place::Card))),
+        shared_mb = groups.map(|g| g[1][1] >> 20),
+        pc_accounted_mb = pc >> 20,
+        shared_gap_mb = groups.map(|g| gap_mb(g[1][1], pc)),
+        pc_upload_readback_shared_reserved_free_mb = ?crate::heaps::pc_heaps_mb(),
+        descriptor_heaps_created = DESCRIPTORS.created.load(Relaxed),
+        descriptor_heaps_released = DESCRIPTORS.released.load(Relaxed),
+        descriptor_heaps_untracked = DESCRIPTORS.untracked.load(Relaxed),
+        descriptor_live_est_bytes = DESCRIPTORS.live_bytes.load(Relaxed),
+        descriptor_visible_est_bytes = DESCRIPTORS.visible_bytes.load(Relaxed),
+        allocators_created = ALLOCATORS.created.load(Relaxed),
+        allocators_released = ALLOCATORS.released.load(Relaxed),
+        allocators_untracked = ALLOCATORS.untracked.load(Relaxed),
+        allocators_retired = crate::allocators::retired_total(),
+        pso_total = made + loaded, pso_made = made, pso_loaded = loaded,
+        "DXGI memory"
+    );
 }
 
 /// When the line was last written, in milliseconds from [`START`]; whether
@@ -599,6 +713,9 @@ pub(crate) fn second() {
 fn line(groups: Option<[[u64; 4]; 2]>, passed: bool, as_info: bool) {
     let mb = |b: u64| b >> 20;
     let a = now();
+    if as_info {
+        report("periodic", groups, &a);
+    }
     let kept = crate::mips::kept_bytes();
     let list = |place: Place| {
         a.largest(place)
@@ -625,7 +742,7 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool, as_info: bool) {
                 mb(own[0]),
                 mb(shared[1]),
                 mb(shared[0]),
-                (own[1] as i64 - card as i64) / (1 << 20)
+                gap_mb(own[1], card)
             )
         },
     );
@@ -676,6 +793,52 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool, as_info: bool) {
 #[cfg(test)]
 mod snapshot_tests {
     use super::*;
+
+    #[test]
+    fn dxgi_gaps_are_signed_and_rounded_after_subtraction() {
+        let mb = 1 << 20;
+        assert_eq!(gap_mb(7 * mb, 4 * mb + 1), 2);
+        assert_eq!(gap_mb(4 * mb + 1, 7 * mb), -2);
+        assert_eq!(gap_mb(779 * mb, 654 * mb), 125);
+    }
+
+    #[test]
+    #[ignore = "requires a D3D12 adapter and an isolated process with LARP_MEM_LOG=1"]
+    fn dxgi_objects_follow_last_reference() {
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        use Ordering::Relaxed;
+        assert!(mem_log_enabled());
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: default adapter and a live output slot.
+        unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }.unwrap();
+        let device = device.unwrap();
+        let ty = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        // SAFETY: a valid shader-visible heap and a direct allocator, never submitted.
+        let (heap, allocator, stride): (ID3D12DescriptorHeap, ID3D12CommandAllocator, u32) = unsafe {
+            (
+                device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                    Type: ty, NumDescriptors: 32, Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, NodeMask: 0,
+                }).unwrap(),
+                device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap(),
+                device.GetDescriptorHandleIncrementSize(ty),
+            )
+        };
+        descriptor_heap(&device, &heap);
+        command_allocator(&allocator);
+        let held = (heap.clone(), allocator.clone());
+        drop((heap, allocator));
+        for counts in [&DESCRIPTORS, &ALLOCATORS] {
+            assert_eq!(counts.created.load(Relaxed), 1);
+            assert_eq!(counts.untracked.load(Relaxed), 0);
+            assert_eq!(counts.released.load(Relaxed), 0);
+        }
+        assert_eq!(DESCRIPTORS.visible_bytes.load(Relaxed), 32 * u64::from(stride));
+        drop(held);
+        assert_eq!(DESCRIPTORS.released.load(Relaxed), 1);
+        assert_eq!(ALLOCATORS.released.load(Relaxed), 1);
+        assert_eq!(DESCRIPTORS.live_bytes.load(Relaxed), 0);
+        assert_eq!(DESCRIPTORS.visible_bytes.load(Relaxed), 0);
+    }
 
     #[test]
     fn inspect_only_once_after_ten_seconds_of_retirement() {

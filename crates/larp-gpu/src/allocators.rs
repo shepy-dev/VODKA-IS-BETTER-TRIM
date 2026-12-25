@@ -892,7 +892,7 @@ fn make_allocator(kind: usize) -> windows::core::Result<ID3D12CommandAllocator> 
     };
     crate::made::at(if kind == COPY { "copy command allocator" } else { "command allocator" }, 0);
     // SAFETY: plain object creation.
-    unsafe { host.device.CreateCommandAllocator(KINDS[kind]) }
+    unsafe { host.device.CreateCommandAllocator(KINDS[kind]).inspect(crate::hostmem::command_allocator) }
 }
 
 fn take_from(
@@ -1233,6 +1233,10 @@ const RETIRED: usize = 5;
 /// ([`skipped`]); allocators alive; and, since the start, allocators
 /// released for their age ([`retires`]).
 static COUNTS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+
+pub(crate) fn retired_total() -> u64 {
+    COUNTS[RETIRED].load(Relaxed)
+}
 
 /// A submission did not send a host list: it was given back with nothing
 /// recorded since (a title list submitted again with no reset).

@@ -6136,7 +6136,7 @@ fn plane_pass() -> Option<&'static PlanePass> {
                     NumDescriptors: PLANE_VIEWS,
                     Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                     NodeMask: 0,
-                })
+                }).inspect(|heap| crate::hostmem::descriptor_heap(&host.device, heap))
                 .ok()?;
             Some(PlanePass {
                 cpu: views.GetCPUDescriptorHandleForHeapStart().ptr,
@@ -13624,7 +13624,8 @@ impl Host {
         // SAFETY: plain object creation.
         let made: windows::core::Result<Prelude> = unsafe {
             (|| {
-                let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(kind)?;
+                let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(kind)
+                    .inspect(crate::hostmem::command_allocator)?;
                 let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, kind, &allocator, None)?;
                 list.Close()?;
                 Ok((allocator, list))
@@ -18401,7 +18402,7 @@ impl Host {
                             Type: kind,
                             NumDescriptors: count,
                             ..Default::default()
-                        })
+                        }).inspect(|heap| crate::hostmem::descriptor_heap(&self.device, heap))
                     }
                     .unwrap_or_else(|e| fail_hr(e.code(), format_args!("no heap for a thread's target views ({e})")))
                 };
@@ -23416,6 +23417,7 @@ impl Host {
                     }
                 });
             }
+            crate::hostmem::stage(self, "swapchain_before");
             let swap_chain = if let Some(intel) =
                 crate::xefg::swap_chain(&factory, &self.device, &self.queues[crate::queues::GRAPHICS], hwnd, &desc)
             {
@@ -23425,6 +23427,7 @@ impl Host {
                     .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
                     .cast::<IDXGISwapChain3>()?
             };
+            crate::hostmem::stage(self, "swapchain_after");
             crate::hdr::apply_swap_chain(&swap_chain, format);
             // DXGI's own Alt+Enter puts the swap chain into its full-screen
             // state, where a flip-model swap chain presents nothing until

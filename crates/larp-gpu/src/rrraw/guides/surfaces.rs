@@ -620,6 +620,7 @@ fn make_snapshot(role: Role, size: [u32; 2], format: DXGI_FORMAT) -> Result<Snap
             // SAFETY: one view of the texture made above, which allows render targets.
             unsafe {
                 let heap: ID3D12DescriptorHeap = host.device.CreateDescriptorHeap(&desc)
+                    .inspect(|heap| crate::hostmem::descriptor_heap(&host.device, heap))
                     .map_err(|_| "no descriptor heap for a raw reflection snapshot")?;
                 let view = D3D12_RENDER_TARGET_VIEW_DESC {
                     Format: view_format,

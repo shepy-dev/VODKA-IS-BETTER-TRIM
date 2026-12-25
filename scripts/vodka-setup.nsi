@@ -22,9 +22,14 @@ Unicode True
   !error "OUTFILE must be defined (/DOUTFILE=path)"
 !endif
 
-!define APP_NAME "VODKA"
-!define PUBLISHER "skuza-oss"
-!define WEBSITE "https://vodka.build/"
+!ifdef FORK
+  !define APP_NAME "VODKA IS BETTER"
+  !define PUBLISHER "VODKA IS BETTER"
+!else
+  !define APP_NAME "VODKA"
+  !define PUBLISHER "skuza-oss"
+  !define WEBSITE "https://vodka.build/"
+!endif
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
 !define APP_KEY "Software\${APP_NAME}"
 
@@ -58,12 +63,29 @@ ShowUnInstDetails show
 
 !insertmacro MUI_LANGUAGE "English"
 
+!ifdef FORK
+Function .onVerifyInstDir
+  ; Avoid overwriting an unrelated installation or a playtest.
+  IfFileExists "$INSTDIR\vodka-better-install.txt" done
+  IfFileExists "$INSTDIR\vodka.exe" conflict
+  IfFileExists "$INSTDIR\vodka-launcher.exe" conflict
+  IfFileExists "$INSTDIR\Uninstall.exe" conflict done
+  conflict:
+    Abort
+  done:
+FunctionEnd
+!endif
+
 Section "Install" SecInstall
   SetOutPath "$INSTDIR"
 
   ; Copy only the release payload; never delete user-downloaded runtimes
   ; (dlss, fsr, streamline, D3D12, xess, mfg, mods, bindings.ini) on upgrade.
   File /r "${PAYLOAD}\*.*"
+!ifdef FORK
+  ; WebView2 populates its private profile on the user's machine.
+  CreateDirectory "$INSTDIR\webview"
+!endif
 
   ; Save install dir for future upgrades
   WriteRegStr HKCU "${APP_KEY}" "InstallDir" "$INSTDIR"
@@ -79,8 +101,10 @@ Section "Install" SecInstall
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${APP_NAME}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "${PUBLISHER}"
+!ifdef WEBSITE
   WriteRegStr HKCU "${UNINSTALL_KEY}" "URLInfoAbout" "${WEBSITE}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "HelpLink" "${WEBSITE}"
+!endif
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\vodka-launcher.exe,0"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
@@ -110,6 +134,12 @@ Section "Uninstall"
   RMDir "$INSTDIR\scripts"
   RMDir "$INSTDIR\linux"
   RMDir "$INSTDIR\licenses"
+!ifdef FORK
+  RMDir "$INSTDIR\webview"
+  RMDir "$INSTDIR\dlss"
+  RMDir "$INSTDIR\streamline"
+  RMDir "$INSTDIR\D3D12"
+!endif
   RMDir "$INSTDIR"
 
   ; Clean registry entries

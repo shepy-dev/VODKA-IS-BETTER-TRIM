@@ -560,7 +560,7 @@ fn view_heap(device: &ID3D12Device, descriptors: u32) -> windows::core::Result<I
             NumDescriptors: descriptors,
             Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
             ..Default::default()
-        })
+        }).inspect(|heap| crate::hostmem::descriptor_heap(device, heap))
     }
 }
 

@@ -240,7 +240,7 @@ impl Field {
                     NumDescriptors: 1,
                     Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                     NodeMask: 0,
-                })
+                }).inspect(|heap| crate::hostmem::descriptor_heap(device, heap))
                 .map_err(|e| format!("field descriptor heap: {e}"))?;
             let uav = D3D12_UNORDERED_ACCESS_VIEW_DESC {
                 Format: FORMAT,

@@ -126,7 +126,7 @@ impl Pass {
                 NumDescriptors: u64::BITS,
                 Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                 NodeMask: 0,
-            })?;
+            }).inspect(|heap| crate::hostmem::descriptor_heap(device, heap))?;
             Ok(Pass {
                 free: AtomicU64::new(u64::MAX),
                 step: device.GetDescriptorHandleIncrementSize(kind),
